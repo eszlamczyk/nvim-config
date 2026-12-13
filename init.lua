@@ -174,7 +174,20 @@ vim.o.confirm = true
 vim.o.exrc = true
 
 -- Custom keymaps (loaded after options, before plugins)
-require('custom.keymaps')
+require 'custom.keymaps'
+
+-- Animated spinning-triangle start screen (replaces the default intro)
+require('custom.intro').setup()
+
+local os_name = vim.loop.os_uname().sysname
+
+if os_name == 'Darwin' then
+  -- Load your existing Mac setup (xcodebuild.nvim, local android setup)
+  require 'custom.mobile_mac'
+elseif os_name == 'Linux' then
+  -- Load Teleporter setup
+  require 'custom.mobile_arch'
+end
 
 -- [[ macOS compatibility ]]
 -- Makes nvim behave like it does on Linux (e.g. Arch).
@@ -356,7 +369,7 @@ require('lazy').setup({
         { '<leader>t', group = 'Toggle [T]erminal' },
         { '<leader>h', group = 'Git [H]unk', mode = { 'n', 'v' } }, -- Enable gitsigns recommended keymaps first
         { 'gr', group = 'LSP Actions', mode = { 'n' } },
-        { '<leader>m',  group = '[M]obile' },
+        { '<leader>m', group = '[M]obile' },
         { '<leader>mx', group = '[X]code' },
         { '<leader>ma', group = '[A]ndroid' },
       },
@@ -433,8 +446,13 @@ require('lazy').setup({
           },
           -- ripgrep args used by live_grep — respects .gitignore by default
           vimgrep_arguments = {
-            'rg', '--color=never', '--no-heading', '--with-filename',
-            '--line-number', '--column', '--smart-case',
+            'rg',
+            '--color=never',
+            '--no-heading',
+            '--with-filename',
+            '--line-number',
+            '--column',
+            '--smart-case',
           },
         },
         pickers = {
@@ -679,16 +697,56 @@ require('lazy').setup({
       local servers = {
         gopls = {},
         clangd = {
-          cmd = { 'clangd', '--query-driver=/usr/bin/gcc*,/usr/bin/g++*,/usr/bin/cc,/usr/bin/c++' },
+          cmd = { 'clangd', '--query-driver=/usr/bin/gcc*,/usr/bin/g++*,/usr/bin/cc,/usr/bin/c++,/usr/bin/clang*,/usr/local/bin/clang*' },
         },
-        -- pyright = {},
-        -- rust_analyzer = {},
+        kotlin_language_server = {},
+        basedpyright = {},
+        -- Rust: uses rust-analyzer/rustfmt from the toolchain (asdf/rustup), not Mason,
+        -- so the server always matches the installed compiler version.
+        rust_analyzer = {
+          -- mason prepends its bin dir to PATH, so look past it for the toolchain's binary
+          cmd = (function()
+            local mason_bin = vim.fn.stdpath 'data' .. '/mason/bin'
+            for _, dir in ipairs(vim.split(vim.env.PATH or '', ':', { trimempty = true })) do
+              local bin = dir .. '/rust-analyzer'
+              if dir ~= mason_bin and vim.fn.executable(bin) == 1 then return { bin } end
+            end
+            return { 'rust-analyzer' }
+          end)(),
+          settings = {
+            ['rust-analyzer'] = {
+              cargo = { allFeatures = true, buildScripts = { enable = true } },
+              procMacro = { enable = true },
+              check = { command = 'clippy' }, -- clippy diagnostics on save
+              inlayHints = {
+                parameterHints = { enable = true },
+                typeHints = { enable = true },
+                chainingHints = { enable = true },
+                closureReturnTypeHints = { enable = 'with_block' },
+              },
+            },
+          },
+        },
         --
-        -- some languages (like typescript) have entire language plugins that can be useful:
-        --    https://github.com/pmizio/typescript-tools.nvim
-        --
-        -- but for many setups, the lsp (`ts_ls`) will work just fine
-        -- ts_ls = {},
+        -- TypeScript / React Native
+        ts_ls = {
+          filetypes = {
+            'javascript',
+            'javascriptreact',
+            'javascript.jsx',
+            'typescript',
+            'typescriptreact',
+            'typescript.tsx',
+          },
+          init_options = {
+            preferences = {
+              includeInlayParameterNameHints = 'all',
+              includeInlayFunctionParameterTypeHints = true,
+              includeInlayVariableTypeHints = true,
+            },
+          },
+        },
+        eslint = {},
 
         stylua = {},
 
@@ -730,11 +788,24 @@ require('lazy').setup({
       --
       -- you can press `g?` for help in this menu.
       -- map lspconfig server names to mason package names where they differ
-      local server_to_mason = { lua_ls = 'lua-language-server' }
-      local ensure_installed = vim.tbl_map(function(name) return server_to_mason[name] or name end, vim.tbl_keys(servers or {}))
+      local server_to_mason = {
+        lua_ls = 'lua-language-server',
+        kotlin_language_server = 'kotlin-language-server',
+        ts_ls = 'typescript-language-server',
+        eslint = 'eslint-lsp',
+      }
+      -- servers provided by an external toolchain; don't let mason install a second copy
+      local skip_mason = { rust_analyzer = true }
+      local ensure_installed = {}
+      for name in pairs(servers) do
+        if not skip_mason[name] then table.insert(ensure_installed, server_to_mason[name] or name) end
+      end
       vim.list_extend(ensure_installed, {
         'stylua', -- lua formatter used by conform.nvim
-        -- you can add other tools here that you want mason to install
+        'prettier', -- JS/TS/JSX/TSX formatter used by conform.nvim
+        'clang-format', -- C/C++ formatter used by conform.nvim
+        'taplo', -- TOML formatter (Cargo.toml) used by conform.nvim
+        -- rustfmt is intentionally NOT here: it ships with the rust toolchain
       })
 
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
@@ -781,7 +852,7 @@ require('lazy').setup({
         -- disable "format_on_save lsp_fallback" for languages that don't
         -- have a well standardized coding style. you can add additional
         -- languages here or re-enable it for the disabled ones.
-        local disable_filetypes = { c = true, cpp = true }
+        local disable_filetypes = {}
         if disable_filetypes[vim.bo[bufnr].filetype] then
           return nil
         else
@@ -792,13 +863,18 @@ require('lazy').setup({
         end
       end,
       formatters_by_ft = {
+        c = { 'clang-format' },
+        cpp = { 'clang-format' },
+        cuda = { 'clang-format' },
         lua = { 'stylua' },
         swift = vim.fn.executable 'swift-format' == 1 and { 'swift_format' } or nil,
-        -- Conform can also run multiple formatters sequentially
-        -- python = { "isort", "black" },
-        --
-        -- you can use 'stop_after_first' to run the first available formatter from the list
-        -- javascript = { "prettierd", "prettier", stop_after_first = true },
+        javascript = { 'prettier' },
+        javascriptreact = { 'prettier' },
+        typescript = { 'prettier' },
+        typescriptreact = { 'prettier' },
+        json = { 'prettier' },
+        rust = { 'rustfmt' }, -- from the rust toolchain; picks up edition from Cargo.toml
+        toml = { 'taplo' },
       },
     },
   },
@@ -973,7 +1049,7 @@ require('lazy').setup({
     -- [[ configure treesitter ]] see `:help nvim-treesitter-intro`
     config = function()
       -- ensure basic parser are installed
-      local parsers = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc' }
+      local parsers = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'rust', 'toml', 'vim', 'vimdoc' }
       require('nvim-treesitter').install(parsers)
 
       ---@param buf integer
