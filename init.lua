@@ -181,12 +181,16 @@ require('custom.intro').setup()
 
 local os_name = vim.loop.os_uname().sysname
 
-if os_name == 'Darwin' then
-  -- Load your existing Mac setup (xcodebuild.nvim, local android setup)
-  require 'custom.mobile_mac'
-elseif os_name == 'Linux' then
-  -- Load Teleporter setup
-  require 'custom.mobile_arch'
+-- Per-OS setup. pcall so a machine missing its file doesn't break startup.
+local os_module = ({
+  Darwin = 'custom.mobile_mac', -- xcodebuild.nvim, local android setup
+  Linux = 'custom.mobile_arch', -- Teleporter setup (remote builds on the Mac)
+})[os_name]
+if os_module then
+  local ok, err = pcall(require, os_module)
+  if not ok and not tostring(err):find('module \'' .. os_module .. '\' not found', 1, true) then
+    vim.notify('Error loading ' .. os_module .. ':\n' .. err, vim.log.levels.ERROR)
+  end
 end
 
 -- [[ macOS compatibility ]]
