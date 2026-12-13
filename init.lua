@@ -650,7 +650,7 @@ require('lazy').setup({
           --
           -- when you move your cursor, the highlights will be cleared (the second autocommand).
           local client = vim.lsp.get_client_by_id(event.data.client_id)
-          if client and client:supports_method('textdocument/documenthighlight', event.buf) then
+          if client and client:supports_method('textDocument/documentHighlight', event.buf) then
             local highlight_augroup = vim.api.nvim_create_augroup('kickstart-lsp-highlight', { clear = false })
             vim.api.nvim_create_autocmd({ 'cursorhold', 'cursorholdi' }, {
               buffer = event.buf,
@@ -677,8 +677,31 @@ require('lazy').setup({
           -- code, if the language server you are using supports them
           --
           -- this may be unwanted, since they displace some of your code
-          if client and client:supports_method('textdocument/inlayhint', event.buf) then
+          if client and client:supports_method('textDocument/inlayHint', event.buf) then
             map('<leader>th', function() vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled { bufnr = event.buf }) end, '[t]oggle inlay [h]ints')
+          end
+
+          -- show hover docs when the cursor rests for `hover_delay` ms in normal mode, without
+          -- stealing focus. cursorhold fires after `updatetime` (kept short for highlights), so wait
+          -- the rest of the delay and only hover if the cursor hasn't moved meanwhile.
+          -- lspattach fires once per client, so clear first to avoid duplicates.
+          if client and client:supports_method('textDocument/hover', event.buf) then
+            local hover_delay = 800
+            local hover_augroup = vim.api.nvim_create_augroup('auto-hover', { clear = false })
+            vim.api.nvim_clear_autocmds { group = hover_augroup, buffer = event.buf }
+            vim.api.nvim_create_autocmd('CursorHold', {
+              buffer = event.buf,
+              group = hover_augroup,
+              callback = function()
+                local win = vim.api.nvim_get_current_win()
+                local pos = vim.api.nvim_win_get_cursor(win)
+                vim.defer_fn(function()
+                  if vim.api.nvim_get_current_win() ~= win or vim.api.nvim_get_current_buf() ~= event.buf then return end
+                  if vim.fn.mode() ~= 'n' or not vim.deep_equal(vim.api.nvim_win_get_cursor(win), pos) then return end
+                  vim.lsp.buf.hover { focus = false, silent = true }
+                end, math.max(hover_delay - vim.o.updatetime, 0))
+              end,
+            })
           end
         end,
       })
@@ -696,6 +719,9 @@ require('lazy').setup({
       ---@type table<string, vim.lsp.config>
       local servers = {
         gopls = {},
+        kotlin_language_server = {
+          root_markers = { 'build.gradle.kts', 'build.gradle', 'settings.gradle.kts', 'settings.gradle' },
+        },
         clangd = {
           cmd = { 'clangd', '--query-driver=/usr/bin/gcc*,/usr/bin/g++*,/usr/bin/cc,/usr/bin/c++,/usr/bin/clang*,/usr/local/bin/clang*' },
         },
@@ -748,7 +774,7 @@ require('lazy').setup({
         },
         eslint = {},
 
-        stylua = {},
+        clangd = {},
 
         -- special lua config, as recommended by neovim help docs
         lua_ls = {
@@ -875,6 +901,9 @@ require('lazy').setup({
         json = { 'prettier' },
         rust = { 'rustfmt' }, -- from the rust toolchain; picks up edition from Cargo.toml
         toml = { 'taplo' },
+        css = { 'prettier' },
+        html = { 'prettier' },
+        markdown = { 'prettier' },
       },
     },
   },
@@ -949,7 +978,21 @@ require('lazy').setup({
       completion = {
         -- by default, you may press `<c-space>` to show the documentation.
         -- optionally, set `auto_show = true` to show the documentation after a delay.
-        documentation = { auto_show = false, auto_show_delay_ms = 500 },
+        documentation = { auto_show = true, auto_show_delay_ms = 200 },
+        menu = {
+          draw = {
+            components = {
+              -- ts_ls puts an auto-import's module ('@src/CONST', 'expensify-common') in `detail`, not
+              -- `labelDetails`, so same-named exports are told apart by showing it next to the label
+              label_description = {
+                text = function(ctx)
+                  if ctx.label_description ~= '' then return ctx.label_description end
+                  return (ctx.item.detail or ''):match '^[^\n]*'
+                end,
+              },
+            },
+          },
+        },
       },
 
       sources = {
@@ -985,6 +1028,12 @@ require('lazy').setup({
         styles = {
           comments = { italic = false }, -- disable italics in comments
         },
+        -- By default comments (#565f89) and gitsigns' inline blame (NonText, #545c7e) are nearly the same color.
+        -- Lift comments a step and push blame back (dimmer + italic) so they're easy to tell apart.
+        on_highlights = function(hl, c)
+          hl.Comment = { fg = c.dark5 }
+          hl.GitSignsCurrentLineBlame = { fg = c.dark3, italic = true }
+        end,
       }
 
       -- load the colorscheme here.
@@ -1049,7 +1098,9 @@ require('lazy').setup({
     -- [[ configure treesitter ]] see `:help nvim-treesitter-intro`
     config = function()
       -- ensure basic parser are installed
-      local parsers = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'rust', 'toml', 'vim', 'vimdoc' }
+      -- note: `tsx` and `typescript` are required by mdx.nvim (see lua/custom/plugins/mdx.lua)
+      -- to highlight the typescript/jsx components embedded in .mdx files.
+      local parsers = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'rust', 'toml', 'tsx', 'typescript', 'vim', 'vimdoc' }
       require('nvim-treesitter').install(parsers)
 
       ---@param buf integer
