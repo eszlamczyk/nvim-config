@@ -9,7 +9,10 @@ local ns = api.nvim_create_namespace 'custom_intro'
 
 local W, H = 40, 40 -- triangle canvas in pixels (H/2 terminal rows)
 local FPS = 30
-local SPEED = 0.2 -- revolutions per second (same as the C version)
+local SPEED = 0.2 -- revolutions per second
+-- Height / width of one half-block pixel on screen (cell_h / 2 / cell_w).
+-- 1.0 fits most fonts; tune it if the triangle looks squashed or stretched.
+local ASPECT = 1.0
 local Q = 8 -- color quantization step, keeps the number of hl groups small
 
 local hl_cache = {}
@@ -59,9 +62,17 @@ end
 local function draw(buf, win, t)
   local spin = t * SPEED * math.pi * 2
   local step = math.pi * 2 / 3
-  local x1, y1 = math.cos(spin) * W * 0.5 + W * 0.5, math.sin(spin) * H * 0.5 + H * 0.5
-  local x2, y2 = math.cos(step + spin) * W * 0.5 + W * 0.5, math.sin(step + spin) * H * 0.5 + H * 0.5
-  local x3, y3 = math.cos(2 * step + spin) * W * 0.5 + W * 0.5, math.sin(2 * step + spin) * H * 0.5 + H * 0.5
+  -- one radius in horizontal-pixel units; y is scaled by the aspect so the
+  -- vertices orbit a circle on screen and the triangle stays equilateral
+  local cx, cy = W * 0.5, H * 0.5
+  local r = math.min(W * 0.5, H * 0.5 * ASPECT)
+  local function vert(k)
+    local a = k * step + spin
+    return cx + math.cos(a) * r, cy + math.sin(a) * r / ASPECT
+  end
+  local x1, y1 = vert(0)
+  local x2, y2 = vert(1)
+  local x3, y3 = vert(2)
   local det = (x1 - x3) * (y2 - y3) - (y1 - y3) * (x2 - x3)
 
   local function bary(px, py)
